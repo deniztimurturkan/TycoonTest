@@ -1,0 +1,988 @@
+<roblox version="4">
+  <Item class="Lighting" referent="0">
+    <Properties>
+      <string name="Name">Lighting</string>
+      <float name="Brightness">2</float>
+      <float name="ClockTime">16.5</float>
+    </Properties>
+  </Item>
+  <Item class="ReplicatedStorage" referent="1">
+    <Properties>
+      <string name="Name">ReplicatedStorage</string>
+    </Properties>
+    <Item class="Folder" referent="2">
+      <Properties>
+        <string name="Name">Shared</string>
+      </Properties>
+      <Item class="ModuleScript" referent="3">
+        <Properties>
+          <string name="Name">Belt</string>
+          <string name="Source"><![CDATA[-- Items ride from progress 0 to 1. A cat at `block` makes them queue up behind it.
+local Belt = {}
+
+function Belt.new()
+	return { items = {} } -- oldest first
+end
+
+function Belt.add(belt, config, start, value, tag)
+	if #belt.items >= config.MaxBeltItems then
+		return nil
+	end
+	local item = { progress = start, value = value, tag = tag }
+	table.insert(belt.items, item)
+	return item
+end
+
+-- Advances every item and returns the ones that reached the counter.
+function Belt.step(belt, config, dt, block)
+	local sold = {}
+	local queueHead = block
+	table.sort(belt.items, function(a, b)
+		return a.progress > b.progress
+	end)
+	for _, item in belt.items do
+		local target = item.progress + dt / config.BeltSeconds
+		if block and item.progress <= block then
+			target = math.max(item.progress, math.min(target, queueHead))
+			queueHead = target - config.BeltSpacing
+		end
+		item.progress = target
+	end
+	for index = #belt.items, 1, -1 do
+		if belt.items[index].progress >= 1 then
+			table.insert(sold, table.remove(belt.items, index))
+		end
+	end
+	return sold
+end
+
+return Belt
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="4">
+        <Properties>
+          <string name="Name">Config</string>
+          <string name="Source"><![CDATA[-- All tuning numbers live here.
+local Config = {
+	DataStoreName = "TurkishTycoon_v1",
+	AutosaveSeconds = 60,
+	MaxLira = 1e12,
+	BeltSeconds = 8, -- time for one item to ride the whole belt
+	BeltSpacing = 0.06, -- gap between queued items, as a fraction of the belt
+	MaxBeltItems = 30,
+	HaggleMin = 1.0,
+	HaggleMax = 1.5,
+	Cat = { minSeconds = 40, maxSeconds = 80, spot = 0.9, tipSeconds = 5 },
+	Tea = { everySeconds = 45, boostSeconds = 10, boostSpeed = 26, walkSpeed = 16 },
+	Dondurma = { fakes = 3, cooldownSeconds = 60, reward = 600 },
+
+	-- Plot origins. Add a second entry (and raise the server size) for two players.
+	PlotOrigins = { { 0, 0, 0 } },
+}
+
+-- Bought in this order. kind: dropper (makes money), multiplier, or feature.
+Config.Upgrades = {
+	{ id = "tray1", name = "Baklava Tray", cost = 0, kind = "dropper", value = 5, every = 2, x = -24, baklava = true,
+		line = "Your empire begins. It is one tray." },
+	{ id = "tray2", name = "Second Tray", cost = 50, kind = "dropper", value = 5, every = 2, x = -14, baklava = true,
+		line = "Two trays! The neighbours are talking." },
+	{ id = "tea", name = "Auntie's Tea Stand", cost = 120, kind = "feature",
+		line = "Auntie has arrived. You WILL drink tea." },
+	{ id = "pistachio", name = "More Pistachio", cost = 250, kind = "multiplier", factor = 2,
+		line = "Baklava is now worth double. It is mostly green." },
+	{ id = "shop", name = "Baklava Shop", cost = 500, kind = "feature", line = "A real roof. Your mother is almost proud." },
+	{ id = "oven", name = "Stone Oven", cost = 900, kind = "dropper", value = 25, every = 2.5, x = -2, baklava = true,
+		line = "Grandpa's oven. Do not ask how old." },
+	{ id = "dondurma", name = "Dondurma Cart", cost = 2000, kind = "feature",
+		line = "Free ice cream! (He will not simply give it to you.)" },
+	{ id = "factory", name = "Baklava Factory", cost = 4000, kind = "dropper", value = 80, every = 2, x = 10, baklava = true,
+		line = "Industrial syrup. Scientists are concerned." },
+	{ id = "clinic", name = "Hair Transplant Clinic", cost = 10000, kind = "dropper", value = 200, every = 4, x = 20,
+		baklava = false, line = "They arrive shiny. They leave glorious." },
+	{ id = "pistachio2", name = "Illegal Amounts of Pistachio", cost = 20000, kind = "multiplier", factor = 2,
+		line = "There is no baklava left. Only pistachio." },
+	{ id = "statue", name = "Golden Baklava Statue", cost = 50000, kind = "feature",
+		line = "You did it. Tourists weep. The wolf howls." },
+}
+
+return Config
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="5">
+        <Properties>
+          <string name="Name">Economy</string>
+          <string name="Source"><![CDATA[-- Plain rules: no engine types, so they can be tested outside Roblox.
+local Economy = {}
+
+function Economy.find(config, id)
+	for index, upgrade in config.Upgrades do
+		if upgrade.id == id then
+			return upgrade, index
+		end
+	end
+	return nil
+end
+
+function Economy.nextUpgrade(config, owned)
+	for _, upgrade in config.Upgrades do
+		if not owned[upgrade.id] then
+			return upgrade
+		end
+	end
+	return nil
+end
+
+function Economy.multiplier(config, owned)
+	local total = 1
+	for _, upgrade in config.Upgrades do
+		if upgrade.kind == "multiplier" and owned[upgrade.id] then
+			total *= upgrade.factor
+		end
+	end
+	return total
+end
+
+function Economy.itemValue(config, owned, dropper)
+	if dropper.baklava then
+		return dropper.value * Economy.multiplier(config, owned)
+	end
+	return dropper.value
+end
+
+function Economy.incomePerSecond(config, owned)
+	local total = 0
+	for _, upgrade in config.Upgrades do
+		if upgrade.kind == "dropper" and owned[upgrade.id] then
+			total += Economy.itemValue(config, owned, upgrade) / upgrade.every
+		end
+	end
+	return total
+end
+
+-- Returns (ok, newBalance). Only the next upgrade in line can be bought.
+function Economy.buy(config, owned, lira, id)
+	local nextOne = Economy.nextUpgrade(config, owned)
+	if not nextOne or nextOne.id ~= id or lira < nextOne.cost then
+		return false, lira
+	end
+	owned[id] = true
+	return true, lira - nextOne.cost
+end
+
+-- roll is a number from 0 to 1. Haggling never loses money.
+function Economy.haggle(config, till, roll)
+	local factor = config.HaggleMin + (config.HaggleMax - config.HaggleMin) * math.clamp(roll, 0, 1)
+	return math.floor(till * factor), factor
+end
+
+return Economy
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="6">
+        <Properties>
+          <string name="Name">SaveData</string>
+          <string name="Source"><![CDATA[-- Cleans whatever comes out of storage into a safe shape.
+local SaveData = {}
+
+local function amount(value, max)
+	if type(value) ~= "number" or value ~= value or value < 0 then
+		return 0
+	end
+	return math.floor(math.min(value, max))
+end
+
+function SaveData.clean(config, raw)
+	local data = { version = 1, lira = 0, till = 0, owned = {} }
+	if type(raw) ~= "table" then
+		return data
+	end
+	data.lira = amount(raw.lira, config.MaxLira)
+	data.till = amount(raw.till, config.MaxLira)
+	if type(raw.owned) == "table" then
+		-- Keep only an unbroken run from the start, matching how buying works.
+		for _, upgrade in config.Upgrades do
+			if raw.owned[upgrade.id] ~= true then
+				break
+			end
+			data.owned[upgrade.id] = true
+		end
+	end
+	return data
+end
+
+return SaveData
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerScriptService" referent="7">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Folder" referent="8">
+      <Properties>
+        <string name="Name">Server</string>
+      </Properties>
+      <Item class="ModuleScript" referent="9">
+        <Properties>
+          <string name="Name">DataService</string>
+          <string name="Source"><![CDATA[local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = require(ReplicatedStorage.Shared.Config)
+local SaveData = require(ReplicatedStorage.Shared.SaveData)
+
+local DataService = {}
+
+local function store()
+	return DataStoreService:GetDataStore(Config.DataStoreName)
+end
+
+-- Returns (data, canSave). A failed load must never overwrite the real save.
+function DataService.load(player)
+	for attempt = 1, 3 do
+		local ok, result = pcall(function()
+			return store():GetAsync("player_" .. player.UserId)
+		end)
+		if ok then
+			return SaveData.clean(Config, result), true
+		end
+		warn("Load failed", attempt, result)
+		task.wait(1)
+	end
+	return SaveData.clean(Config, nil), false
+end
+
+function DataService.save(player, data)
+	local ok, err = pcall(function()
+		store():SetAsync("player_" .. player.UserId, data)
+	end)
+	if not ok then
+		warn("Save failed", err)
+	end
+	return ok
+end
+
+return DataService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="Script" referent="10">
+        <Properties>
+          <string name="Name">Main</string>
+          <token name="RunContext">0</token>
+          <string name="Source"><![CDATA[local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Config = require(ReplicatedStorage.Shared.Config)
+local DataService = require(script.Parent.DataService)
+local Tycoon = require(script.Parent.Tycoon)
+
+-- Server -> client only. The server never listens to it.
+local remote = Instance.new("RemoteEvent")
+remote.Name = "Toast"
+remote.Parent = ReplicatedStorage
+
+local sessions = {} -- [player] = { tycoon, slot, canSave }
+local slots = {}
+
+local function freeSlot()
+	for index in Config.PlotOrigins do
+		if not slots[index] then
+			return index
+		end
+	end
+	return nil
+end
+
+local function join(player)
+	local slot = freeSlot()
+	if not slot then
+		player:Kick("This empire only has room for one tycoon (for now).")
+		return
+	end
+	slots[slot] = player
+	local data, canSave = DataService.load(player)
+	if player.Parent ~= Players then
+		slots[slot] = nil
+		return
+	end
+	local o = Config.PlotOrigins[slot]
+	local tycoon = Tycoon.new(player, Vector3.new(o[1], o[2], o[3]), data, remote)
+	sessions[player] = { tycoon = tycoon, slot = slot, canSave = canSave }
+
+	local function place(character)
+		task.defer(function()
+			character:PivotTo(CFrame.new(tycoon.at(0, 5, 24)))
+		end)
+	end
+	player.CharacterAdded:Connect(place)
+	if player.Character then
+		place(player.Character)
+	end
+	if not canSave then
+		task.delay(3, function()
+			tycoon:say("Could not load your save. Progress will NOT be saved this session.")
+		end)
+	end
+end
+
+local function save(player)
+	local session = sessions[player]
+	if session and session.canSave then
+		DataService.save(player, session.tycoon.data)
+	end
+end
+
+local function leave(player)
+	save(player)
+	local session = sessions[player]
+	if session then
+		session.tycoon:destroy()
+		slots[session.slot] = nil
+		sessions[player] = nil
+	end
+end
+
+Players.PlayerAdded:Connect(join)
+Players.PlayerRemoving:Connect(leave)
+for _, player in Players:GetPlayers() do
+	task.spawn(join, player)
+end
+
+local sinceSave = 0
+RunService.Heartbeat:Connect(function(dt)
+	for _, session in sessions do
+		session.tycoon:step(dt)
+	end
+	sinceSave += dt
+	if sinceSave >= Config.AutosaveSeconds then
+		sinceSave = 0
+		for player in sessions do
+			task.spawn(save, player)
+		end
+	end
+end)
+
+game:BindToClose(function()
+	for player in sessions do
+		save(player)
+	end
+end)
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="11">
+        <Properties>
+          <string name="Name">Tycoon</string>
+          <string name="Source"><![CDATA[-- One player's empire. Everything is decided here, on the server.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Belt = require(ReplicatedStorage.Shared.Belt)
+local Config = require(ReplicatedStorage.Shared.Config)
+local Economy = require(ReplicatedStorage.Shared.Economy)
+local World = require(script.Parent.World)
+
+local Tycoon = {}
+Tycoon.__index = Tycoon
+
+function Tycoon.new(player, origin, data, remote)
+	local self = setmetatable({
+		player = player,
+		data = data,
+		remote = remote,
+		belt = Belt.new(),
+		timers = {},
+		clock = 0,
+		rng = Random.new(),
+		fakes = 0,
+		dondurmaReady = 0,
+		boostUntil = 0,
+		padLock = 0,
+		nextTea = Config.Tea.everySeconds,
+		cat = nil,
+	}, Tycoon)
+
+	self.folder, self.at, self.register = World.plot(workspace, origin)
+	self.wolfLabel = World.wolf(self.folder, self.at(14, 0.4, 34))
+	self.wolfUntil = 0
+	self.nextCat = self.rng:NextNumber(Config.Cat.minSeconds, Config.Cat.maxSeconds)
+
+	local stats = Instance.new("Folder")
+	stats.Name = "leaderstats"
+	self.liraValue = Instance.new("NumberValue")
+	self.liraValue.Name = "Lira"
+	self.liraValue.Parent = stats
+	stats.Parent = player
+
+	local prompt = World.prompt(self.register, "Haggle & Collect", "Cash Register")
+	self.tillLabel = World.label(self.register, "Till: 0", 4)
+	prompt.Triggered:Connect(function(who)
+		if who == player then
+			self:collect(self.rng:NextNumber())
+		end
+	end)
+
+	for _, upgrade in Config.Upgrades do
+		if data.owned[upgrade.id] then
+			self:build(upgrade)
+		end
+	end
+	self:refresh()
+	self:showButton()
+	return self
+end
+
+function Tycoon:say(text)
+	self.remote:FireClient(self.player, text)
+end
+
+function Tycoon:howl(text)
+	self.wolfLabel.Text = text
+	self.wolfUntil = self.clock + 4
+end
+
+function Tycoon:refresh()
+	local data = self.data
+	self.liraValue.Value = data.lira
+	self.tillLabel.Text = "Till: " .. data.till
+	local nextOne = Economy.nextUpgrade(Config, data.owned)
+	self.player:SetAttribute("Till", data.till)
+	self.player:SetAttribute("Income", Economy.incomePerSecond(Config, data.owned))
+	self.player:SetAttribute("Goal", if nextOne then nextOne.name .. " - " .. nextOne.cost else "Empire complete!")
+end
+
+function Tycoon:showButton()
+	if self.button then
+		self.button:Destroy()
+		self.button = nil
+	end
+	local upgrade = Economy.nextUpgrade(Config, self.data.owned)
+	if not upgrade then
+		return
+	end
+	local pad = World.part(self.folder, "BuyPad", Vector3.new(7, 0.6, 7), self.at(0, 0.7, 2), World.Colors.gold)
+	pad.CanCollide = false
+	local price = if upgrade.cost == 0 then "FREE" else upgrade.cost .. " lira"
+	World.label(pad, upgrade.name .. "\n" .. price, 4)
+	self.button = pad
+	pad.Touched:Connect(function(hit)
+		local character = self.player.Character
+		if character and hit:IsDescendantOf(character) and Players:GetPlayerFromCharacter(character) == self.player and self.clock >= self.padLock then
+			self:buy(upgrade.id)
+		end
+	end)
+end
+
+function Tycoon:buy(id)
+	local ok, lira = Economy.buy(Config, self.data.owned, self.data.lira, id)
+	if not ok then
+		return false
+	end
+	self.data.lira = lira
+	self.padLock = self.clock + 1 -- no chain-buying while stood on the pad
+	local upgrade = Economy.find(Config, id)
+	self:build(upgrade)
+	self:say(upgrade.line)
+	self:howl("AWOOOOO!")
+	self:refresh()
+	self:showButton()
+	return true
+end
+
+function Tycoon:build(upgrade)
+	local anchor = World.decorate(self.folder, self.at, upgrade)
+	if upgrade.kind == "dropper" then
+		self.timers[upgrade.id] = 0
+	elseif upgrade.id == "dondurma" then
+		local prompt = World.prompt(anchor, "Take ice cream", "Dondurma Man")
+		prompt.Triggered:Connect(function(who)
+			if who == self.player then
+				self:dondurma()
+			end
+		end)
+	end
+end
+
+function Tycoon:earn(amount)
+	self.data.lira = math.min(self.data.lira + amount, Config.MaxLira)
+end
+
+function Tycoon:collect(roll)
+	if self.data.till <= 0 then
+		self:say("The till is empty. Even haggling cannot help.")
+		return 0
+	end
+	local total, factor = Economy.haggle(Config, self.data.till, roll)
+	self.data.till = 0
+	self:earn(total)
+	self:say(string.format("Special price for you, my friend! x%.2f = %d lira", factor, total))
+	self:refresh()
+	return total
+end
+
+local DONDURMA_FAKES = {
+	"He hands you the cone... and takes it back.",
+	"The cone flips upside down. It is gone.",
+	"You are holding only a napkin. He rings his bell.",
+}
+
+function Tycoon:dondurma()
+	if self.clock < self.dondurmaReady then
+		self:say("The dondurma man is resting his wrists.")
+		return
+	end
+	if self.fakes < Config.Dondurma.fakes then
+		self.fakes += 1
+		self:say(DONDURMA_FAKES[(self.fakes - 1) % #DONDURMA_FAKES + 1])
+		return
+	end
+	self.fakes = 0
+	self.dondurmaReady = self.clock + Config.Dondurma.cooldownSeconds
+	self:earn(Config.Dondurma.reward)
+	self:say("You got the ice cream! Tourists tip you " .. Config.Dondurma.reward .. " lira for surviving.")
+	self:refresh()
+end
+
+function Tycoon:spawnCat()
+	local position = self.at(-32 + 64 * Config.Cat.spot, 3, -18)
+	local parts, hitbox = World.cat(self.folder, position)
+	self.cat = { parts = parts }
+	World.label(hitbox, "Zzz (Management)", 3)
+	local prompt = World.prompt(hitbox, "Politely move", "Street Cat")
+	prompt.Triggered:Connect(function(who)
+		if who == self.player then
+			self:shooCat()
+		end
+	end)
+	self:say("A cat is napping on your belt. Production has stopped out of respect.")
+end
+
+function Tycoon:shooCat()
+	if not self.cat then
+		return
+	end
+	for _, part in self.cat.parts do
+		part:Destroy()
+	end
+	self.cat = nil
+	self.nextCat = self.clock + self.rng:NextNumber(Config.Cat.minSeconds, Config.Cat.maxSeconds)
+	local tip = math.floor(Economy.incomePerSecond(Config, self.data.owned) * Config.Cat.tipSeconds)
+	self:earn(tip)
+	self:say("The cat forgives you. +" .. tip .. " lira")
+	self:refresh()
+end
+
+function Tycoon:setSpeed(speed)
+	local character = self.player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.WalkSpeed = speed
+	end
+end
+
+function Tycoon:dropItem(upgrade)
+	local value = Economy.itemValue(Config, self.data.owned, upgrade)
+	local start = (upgrade.x + 32) / 64
+	local item = Belt.add(self.belt, Config, start, value, nil)
+	if not item then
+		return
+	end
+	local color = if upgrade.baklava then World.Colors.pastry else World.Colors.skin
+	local shape = if upgrade.baklava then nil else Enum.PartType.Ball
+	local part = World.part(self.folder, "Item", Vector3.new(2, 1.2, 2), self.at(upgrade.x, 2.6, -18), color, shape)
+	part.CanCollide = false
+	part.CanTouch = false
+	local topColor = if upgrade.baklava then World.Colors.pistachio else World.Colors.dark
+	local top = World.part(part, "Top", Vector3.new(1.4, 0.4, 1.4), part.Position + Vector3.new(0, 0.8, 0), topColor)
+	top.CanCollide = false
+	top.CanTouch = false
+	item.tag = { part = part, top = top }
+end
+
+function Tycoon:step(dt)
+	self.clock += dt
+	local data = self.data
+
+	for _, upgrade in Config.Upgrades do
+		if upgrade.kind == "dropper" and data.owned[upgrade.id] then
+			self.timers[upgrade.id] += dt
+			if self.timers[upgrade.id] >= upgrade.every then
+				self.timers[upgrade.id] -= upgrade.every
+				self:dropItem(upgrade)
+			end
+		end
+	end
+
+	local sold = Belt.step(self.belt, Config, dt, if self.cat then Config.Cat.spot else nil)
+	for _, item in sold do
+		data.till = math.min(data.till + item.value, Config.MaxLira)
+		item.tag.part:Destroy()
+	end
+	for _, item in self.belt.items do
+		local position = self.at(-32 + 64 * item.progress, 2.6, -18)
+		item.tag.part.Position = position
+		item.tag.top.Position = position + Vector3.new(0, 0.8, 0)
+	end
+	if #sold > 0 then
+		self:refresh()
+	end
+
+	if not self.cat and data.owned.tray2 and self.clock >= self.nextCat then
+		self:spawnCat()
+	end
+
+	if data.owned.tea and self.clock >= self.nextTea then
+		self.nextTea = self.clock + Config.Tea.everySeconds
+		self.boostUntil = self.clock + Config.Tea.boostSeconds
+		self:setSpeed(Config.Tea.boostSpeed)
+		self:say("Auntie refilled your tea. You said no. You are now VERY fast.")
+	elseif self.boostUntil > 0 and self.clock >= self.boostUntil then
+		self.boostUntil = 0
+		self:setSpeed(Config.Tea.walkSpeed)
+	end
+
+	if self.wolfUntil > 0 and self.clock >= self.wolfUntil then
+		self.wolfUntil = 0
+		self.wolfLabel.Text = "Kurt (Head of Morale)"
+	end
+end
+
+function Tycoon:destroy()
+	self.folder:Destroy()
+end
+
+return Tycoon
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="12">
+        <Properties>
+          <string name="Name">World</string>
+          <string name="Source"><![CDATA[-- Builds everything you see out of parts. A model with the same name in
+-- ServerStorage.Models replaces the placeholder (see art/README.md).
+local ServerStorage = game:GetService("ServerStorage")
+
+local World = {}
+
+local function rgb(r, g, b)
+	return Color3.fromRGB(r, g, b)
+end
+
+World.Colors = {
+	grass = rgb(126, 160, 92),
+	stone = rgb(214, 196, 165),
+	wood = rgb(143, 96, 62),
+	pastry = rgb(214, 150, 62),
+	pistachio = rgb(128, 164, 68),
+	turquoise = rgb(46, 154, 160),
+	red = rgb(176, 58, 46),
+	white = rgb(245, 236, 220),
+	gold = rgb(232, 184, 52),
+	grey = rgb(122, 126, 134),
+	dark = rgb(52, 44, 40),
+	skin = rgb(224, 172, 128),
+}
+
+function World.part(parent, name, size, position, color, shape)
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Anchored = true
+	if shape then
+		part.Shape = shape
+	end
+	part.Size = size
+	part.Position = position
+	part.Color = color
+	part.Material = Enum.Material.SmoothPlastic
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Parent = parent
+	return part
+end
+
+function World.label(part, text, height)
+	local gui = Instance.new("BillboardGui")
+	gui.Name = "Label"
+	gui.Size = UDim2.fromScale(10, 3)
+	gui.StudsOffset = Vector3.new(0, height or 3, 0)
+	gui.MaxDistance = 90
+	local label = Instance.new("TextLabel")
+	label.Name = "Text"
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.TextScaled = true
+	label.Font = Enum.Font.FredokaOne
+	label.TextColor3 = rgb(255, 255, 255)
+	label.TextStrokeTransparency = 0.2
+	label.Text = text
+	label.Parent = gui
+	gui.Parent = part
+	return label
+end
+
+function World.prompt(part, action, object)
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = action
+	prompt.ObjectText = object
+	prompt.HoldDuration = 0
+	prompt.MaxActivationDistance = 12
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = part
+	return prompt
+end
+
+-- Returns a clone of an imported model placed at position, or nil.
+function World.imported(parent, name, position)
+	local folder = ServerStorage:FindFirstChild("Models")
+	local source = folder and folder:FindFirstChild(name)
+	if not source then
+		return nil
+	end
+	local clone = source:Clone()
+	local parts = clone:GetDescendants()
+	if clone:IsA("BasePart") then
+		table.insert(parts, clone)
+	end
+	for _, item in parts do
+		if item:IsA("BasePart") then
+			item.Anchored = true
+			item.CanCollide = false
+		end
+	end
+	clone:PivotTo(CFrame.new(position) * clone:GetPivot().Rotation)
+	clone.Parent = parent
+	return clone
+end
+
+-- A simple round person: body, head and optional hair.
+function World.person(parent, name, position, shirt, hair)
+	local model = Instance.new("Model")
+	model.Name = name
+	World.part(model, "Body", Vector3.new(2.4, 3.2, 1.8), position + Vector3.new(0, 1.6, 0), shirt)
+	local head = World.part(model, "Head", Vector3.new(2, 2, 2), position + Vector3.new(0, 4.1, 0), World.Colors.skin, Enum.PartType.Ball)
+	if hair then
+		World.part(model, "Hair", Vector3.new(2.1, 1.1, 2.1), position + Vector3.new(0, 5, 0), hair)
+	end
+	model.Parent = parent
+	return model, head
+end
+
+function World.cat(parent, position)
+	local existing = World.imported(parent, "Cat", position)
+	if existing then
+		local hitbox = World.part(parent, "CatHitbox", Vector3.new(3, 2, 3), position, World.Colors.pastry)
+		hitbox.Transparency = 1
+		hitbox.CanCollide = false
+		return { existing, hitbox }, hitbox
+	end
+	local orange = rgb(222, 135, 56)
+	local body = World.part(parent, "Cat", Vector3.new(3.2, 1.6, 2), position, orange)
+	local head = World.part(parent, "CatHead", Vector3.new(1.8, 1.8, 1.8), position + Vector3.new(1.8, 0.5, 0), orange, Enum.PartType.Ball)
+	local ear1 = World.part(parent, "CatEar", Vector3.new(0.5, 0.6, 0.4), position + Vector3.new(1.9, 1.5, 0.5), orange)
+	local ear2 = World.part(parent, "CatEar", Vector3.new(0.5, 0.6, 0.4), position + Vector3.new(1.9, 1.5, -0.5), orange)
+	return { body, head, ear1, ear2 }, body
+end
+
+function World.wolf(parent, position)
+	local model = World.imported(parent, "Wolf", position + Vector3.new(0, 3, 0))
+	if not model then
+		model = Instance.new("Model")
+		model.Name = "Wolf"
+		local c = World.Colors
+		local function puff(size, offset, color)
+			World.part(model, "Fluff", Vector3.new(size, size, size), position + offset, color, Enum.PartType.Ball)
+		end
+		puff(5, Vector3.new(0, 2.5, 0), c.grey) -- haunches
+		puff(3.5, Vector3.new(0, 4.5, -1), c.white) -- very fluffy chest
+		puff(3, Vector3.new(0, 6.5, -1.4), c.grey) -- head
+		puff(1.4, Vector3.new(0, 6.2, -3), c.white) -- snout
+		puff(0.6, Vector3.new(0, 6.5, -3.7), c.dark) -- nose
+		puff(1.2, Vector3.new(1, 8, -1.2), c.grey)
+		puff(1.2, Vector3.new(-1, 8, -1.2), c.grey)
+		puff(2.2, Vector3.new(0, 2.5, 3), c.white) -- tail
+		model.Parent = parent
+	end
+	local anchor = World.part(parent, "WolfSign", Vector3.new(1, 1, 1), position + Vector3.new(0, 8, 0), World.Colors.grey)
+	anchor.Transparency = 1
+	anchor.CanCollide = false
+	return World.label(anchor, "Kurt (Head of Morale)", 2)
+end
+
+function World.plot(parent, origin)
+	local c = World.Colors
+	local folder = Instance.new("Folder")
+	folder.Name = "Plot"
+	folder.Parent = parent
+	local function at(x, y, z)
+		return origin + Vector3.new(x, y, z)
+	end
+	World.part(folder, "Ground", Vector3.new(110, 2, 100), at(0, -1, 0), c.grass)
+	World.part(folder, "Courtyard", Vector3.new(84, 0.4, 56), at(0, 0.2, 4), c.stone)
+	World.part(folder, "Belt", Vector3.new(64, 1, 5), at(0, 1.5, -18), c.dark)
+	World.part(folder, "Counter", Vector3.new(6, 4, 8), at(35, 2, -18), c.red)
+	local register = World.part(folder, "Register", Vector3.new(3, 2, 3), at(35, 5, -18), c.gold)
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Spawn"
+	spawn.Anchored = true
+	spawn.Size = Vector3.new(8, 0.4, 8)
+	spawn.Position = at(0, 0.6, 24)
+	spawn.Color = c.turquoise
+	spawn.Neutral = true
+	spawn.Parent = folder
+	World.label(World.part(folder, "Sign", Vector3.new(14, 2, 1), at(0, 10, -30), c.turquoise), "TURKISH TYCOON", 3)
+	return folder, at, register
+end
+
+-- Scenery that appears when an upgrade is bought. Returns a part to hang prompts on.
+function World.decorate(folder, at, upgrade)
+	local c = World.Colors
+	local model = Instance.new("Model")
+	model.Name = upgrade.id
+	model.Parent = folder
+	local anchor
+	if upgrade.kind == "dropper" then
+		World.part(model, "Post", Vector3.new(1, 7, 1), at(upgrade.x, 3.5, -22.5), c.wood)
+		local color = if upgrade.id == "clinic" then c.white elseif upgrade.id == "oven" then c.red else c.turquoise
+		anchor = World.part(model, "Spout", Vector3.new(6, 3, 6), at(upgrade.x, 8, -19), color)
+		World.label(anchor, upgrade.name, 2.5)
+		if upgrade.baklava then
+			World.imported(model, "BaklavaTray", at(upgrade.x, 10, -19))
+		end
+	elseif upgrade.id == "tea" then
+		anchor = World.part(model, "Table", Vector3.new(6, 2.5, 4), at(-30, 1.6, 16), c.wood)
+		if not World.imported(model, "TeaGlass", at(-30, 4, 16)) then
+			World.part(model, "Glass", Vector3.new(0.8, 1.4, 0.8), at(-30, 3.6, 16), c.red)
+		end
+		World.person(model, "Auntie", at(-34, 0.4, 16), c.pistachio, c.grey)
+		World.label(anchor, "Auntie's Tea (refusing is impossible)", 6)
+	elseif upgrade.id == "shop" then
+		World.part(model, "BackWall", Vector3.new(60, 16, 1), at(0, 8, -31), c.white)
+		World.part(model, "Roof", Vector3.new(64, 1, 12), at(0, 16.5, -27), c.red)
+		for x = -28, 28, 8 do
+			World.part(model, "Stripe", Vector3.new(4, 1.2, 12.2), at(x, 16.5, -27), c.white)
+		end
+		anchor = model
+	elseif upgrade.id == "pistachio" or upgrade.id == "pistachio2" then
+		local x = if upgrade.id == "pistachio" then -38 else -46
+		World.part(model, "Sack", Vector3.new(5, 5, 5), at(x, 2.5, -14), c.wood, Enum.PartType.Ball)
+		anchor = World.part(model, "Nuts", Vector3.new(3.5, 3.5, 3.5), at(x, 5, -14), c.pistachio, Enum.PartType.Ball)
+		World.label(anchor, "Pistachio Reserve", 3)
+	elseif upgrade.id == "dondurma" then
+		anchor = World.part(model, "Cart", Vector3.new(7, 4, 4), at(32, 2.2, 16), c.red)
+		World.person(model, "Vendor", at(32, 0.4, 20), c.white, c.dark)
+		World.part(model, "Fez", Vector3.new(1.4, 1.2, 1.4), at(32, 6.2, 20), c.red)
+		World.label(anchor, "DONDURMA (free!*)", 6)
+	elseif upgrade.id == "statue" then
+		World.part(model, "Plinth", Vector3.new(10, 3, 10), at(-18, 1.5, 36), c.stone)
+		for layer = 0, 4 do
+			World.part(model, "GoldLayer", Vector3.new(8 - layer, 1.2, 8 - layer), at(-18, 3.6 + layer * 1.4, 36), c.gold)
+		end
+		anchor = World.part(model, "Pistachio", Vector3.new(2, 2, 2), at(-18, 11, 36), c.pistachio, Enum.PartType.Ball)
+		World.label(anchor, "THE GOLDEN BAKLAVA", 3)
+	end
+	return anchor
+end
+
+return World
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerStorage" referent="13">
+    <Properties>
+      <string name="Name">ServerStorage</string>
+    </Properties>
+    <Item class="Folder" referent="14">
+      <Properties>
+        <string name="Name">Models</string>
+      </Properties>
+    </Item>
+  </Item>
+  <Item class="StarterPlayer" referent="15">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="16">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+      <Item class="Folder" referent="17">
+        <Properties>
+          <string name="Name">Client</string>
+        </Properties>
+        <Item class="LocalScript" referent="18">
+          <Properties>
+            <string name="Name">Hud</string>
+            <string name="Source"><![CDATA[local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local remote = ReplicatedStorage:WaitForChild("Toast")
+local stats = player:WaitForChild("leaderstats")
+local lira = stats:WaitForChild("Lira")
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "Hud"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function box(name, position, size, color)
+	local label = Instance.new("TextLabel")
+	label.Name = name
+	label.AnchorPoint = Vector2.new(0.5, 0)
+	label.Position = position
+	label.Size = size
+	label.BackgroundColor3 = color
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.Font = Enum.Font.FredokaOne
+	label.TextScaled = true
+	label.TextWrapped = true
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 14)
+	corner.Parent = label
+	label.Parent = gui
+	return label
+end
+
+local money = box("Money", UDim2.fromScale(0.5, 0.02), UDim2.fromScale(0.3, 0.07), Color3.fromRGB(46, 154, 160))
+local goal = box("Goal", UDim2.fromScale(0.5, 0.1), UDim2.fromScale(0.4, 0.05), Color3.fromRGB(143, 96, 62))
+local toast = box("Toast", UDim2.fromScale(0.5, 0.17), UDim2.fromScale(0.6, 0.08), Color3.fromRGB(176, 58, 46))
+toast.Visible = false
+
+local function update()
+	money.Text = string.format("%d lira  (+%d/s)", lira.Value, math.floor(player:GetAttribute("Income") or 0))
+	goal.Text = "Next: " .. (player:GetAttribute("Goal") or "...")
+end
+
+lira.Changed:Connect(update)
+player:GetAttributeChangedSignal("Goal"):Connect(update)
+player:GetAttributeChangedSignal("Income"):Connect(update)
+update()
+
+local shown = 0
+remote.OnClientEvent:Connect(function(text)
+	shown += 1
+	local mine = shown
+	toast.Text = text
+	toast.Visible = true
+	task.delay(4, function()
+		if mine == shown then
+			toast.Visible = false
+		end
+	end)
+end)
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+    </Item>
+  </Item>
+</roblox>

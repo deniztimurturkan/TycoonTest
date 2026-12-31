@@ -1,0 +1,20 @@
+---
+base: luau
+globals:
+  game: {any: true}
+  workspace: {any: true}
+  script: {any: true}
+  task.spawn: {args: [{type: any}, {type: "...", required: false}]}
+  task.defer: {args: [{type: any}, {type: "...", required: false}]}
+  task.delay: {args: [{type: number}, {type: any}]}
+  task.wait: {args: [{type: number, required: false}]}
+  warn: {args: [{type: "..."}]}
+  Instance: {any: true}
+  Vector2: {any: true}
+  Vector3: {any: true}
+  CFrame: {any: true}
+  Color3: {any: true}
+  UDim: {any: true}
+  UDim2: {any: true}
+  Enum: {any: true}
+  Random: {any: true}

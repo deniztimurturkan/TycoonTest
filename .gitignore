@@ -1,0 +1,6 @@
+.env
+.env.*
+*.pem
+*.key
+sourcemap.json
+__pycache__/

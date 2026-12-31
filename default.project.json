@@ -1,0 +1,11 @@
+{
+  "name": "TurkishTycoon",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": { "Shared": { "$path": "src/shared" } },
+    "ServerScriptService": { "Server": { "$path": "src/server" } },
+    "StarterPlayer": { "StarterPlayerScripts": { "Client": { "$path": "src/client" } } },
+    "ServerStorage": { "Models": { "$path": "assets/models" } },
+    "Lighting": { "$properties": { "ClockTime": 16.5, "Brightness": 2 } }
+  }
+}
